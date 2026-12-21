@@ -11,6 +11,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SETTINGS = {
   VERSION_SERVER_REFRESH_MS: { key: 'refreshIntervalMs', fallback: 60 * 60 * 1000 },
   VERSION_SERVER_ANDROID_REFRESH_MS: { key: 'androidRefreshIntervalMs', fallback: 10 * 60 * 1000 },
+  VERSION_SERVER_BETA_REFRESH_MS: { key: 'betaRefreshIntervalMs', fallback: 10 * 60 * 1000 },
 } as const;
 const MAX_TIMER_MS = 2 ** 31 - 1;
 const MIN_INTERVAL_MS = 2 * 60 * 1000;

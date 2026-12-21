@@ -46,6 +46,16 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
+    # The update feed for host-side updaters that install releases by themselves.
+    location = /v2/update {
+        proxy_pass http://127.0.0.1:3009/v2/update$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
     location = /health {
         proxy_pass http://127.0.0.1:3009/health;
         proxy_http_version 1.1;

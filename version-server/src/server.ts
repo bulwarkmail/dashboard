@@ -3,6 +3,8 @@ import { env } from './env.js';
 import { log } from './log.js';
 import { lookup, refresh, snapshot } from './registry.js';
 import { androidSnapshot, latestAndroid, refreshAndroid } from './android.js';
+import { refreshBeta } from './beta.js';
+import { feedSnapshot, updateFeed } from './feed.js';
 
 const MAX_VERSION_LEN = 64;
 
@@ -37,7 +39,7 @@ const server = http.createServer((req, res) => {
 
   try {
     if (method === 'GET' && path === '/health') {
-      return send(res, 200, { ok: true, ...snapshot(), android: androidSnapshot() });
+      return send(res, 200, { ok: true, ...snapshot(), android: androidSnapshot(), updateFeed: feedSnapshot() });
     }
 
     if ((method === 'GET' || method === 'HEAD') && path === '/android/latest.apk') {
@@ -61,6 +63,11 @@ const server = http.createServer((req, res) => {
       return send(res, 200, lookup(v));
     }
 
+    if (method === 'GET' && path === '/v2/update') {
+      const answer = updateFeed(new URLSearchParams(query));
+      return send(res, answer.status, answer.body);
+    }
+
     return send(res, 404, { error: 'not found' });
   } catch (err) {
     log.error('handler.failed', { err: err instanceof Error ? err.message : String(err) });
@@ -71,7 +78,7 @@ const server = http.createServer((req, res) => {
 
 async function main(): Promise<void> {
   // Initial refresh blocks startup so the first response is never empty.
-  await Promise.all([refresh(), refreshAndroid()]);
+  await Promise.all([refresh(), refreshAndroid(), refreshBeta()]);
 
   server.listen(env.port, env.host, () => {
     log.info('version-server listening', { host: env.host, port: env.port });
@@ -79,6 +86,7 @@ async function main(): Promise<void> {
 
   setInterval(() => { void refresh(); }, env.refreshIntervalMs);
   setInterval(() => { void refreshAndroid(); }, env.androidRefreshIntervalMs);
+  setInterval(() => { void refreshBeta(); }, env.betaRefreshIntervalMs);
 
   const shutdown = (sig: string): void => {
     log.info('shutting down', { sig });

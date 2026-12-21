@@ -1,6 +1,10 @@
 {
-  "_doc": "Manual severity flags merged on top of the GitHub releases list. Edit, redeploy, and the next hourly refresh picks it up. Versions below `minimumSupported` are reported as deprecated. Per-version `severities` entries either flag a release as a security update (use `severity: \"security\"` and optionally an `advisory: \"GHSA-...\"`) or mark an old release as deprecated (`severity: \"deprecated\"`).",
+  "_doc": "Manual flags merged on top of the GitHub releases list. Edit, redeploy, and the next hourly refresh picks it up (or restart: pm2 restart bulwark-version-server). Versions below `minimumSupported` are reported as deprecated. Per-version `severities` entries either flag a release as a security update (use `severity: \"security\"` and optionally an `advisory: \"GHSA-...\"`) or mark an old release as deprecated (`severity: \"deprecated\"`). The /v2/update feed for automatic installs: a stable release installs itself `autoInstallDelayHours` (default 48) after it was published, at once when it or a release between the running version and it is flagged security. To hold a release back, add it to `holds`, e.g. `\"holds\": {\"1.24.1\": {\"reason\": \"why, for us; never sent to clients\"}}`; the version may be one not published yet. Updaters then neither install it by themselves nor on 'update now'. To lift the hold, remove the entry. `agentHolds` (same shape) keeps a release's host agent back; `betaHolds` holds a beta build by its full 40-character commit sha. Check with: curl -s 'https://<version domain>/v2/update?channel=stable&v=<a version below it>' and look at `held`.",
   "minimumSupported": "1.0.0",
+  "autoInstallDelayHours": 48,
+  "holds": {},
+  "agentHolds": {},
+  "betaHolds": {},
   "severities": {
     "1.4.10": {
       "severity": "security",

@@ -15,12 +15,26 @@ export interface VersionEntry {
   severity: Severity;
   advisory: string | null;  // GHSA identifier when severity = security
   prerelease: boolean;      // GitHub prerelease flag or a "-beta.N"-style tag
+  agentAssets: boolean;     // the release has both host agent binaries attached
+}
+
+/** A release kept back from automatic installs; the reason is for us and never sent to clients. */
+export interface Hold {
+  reason: string | null;
 }
 
 /** The checked content of overrides.json. */
 export interface Overrides {
   minimumSupported: string | null;
   severities: Map<string, { severity: Severity; advisory: string | null }>;
+  /** How long after its release a stable version may install itself, unless a security fix is due. */
+  autoInstallDelayHours: number;
+  /** Stable versions that no updater installs. */
+  holds: Map<string, Hold>;
+  /** Versions whose host agent is not offered. */
+  agentHolds: Map<string, Hold>;
+  /** Beta builds, by full commit sha (lowercase), that no updater installs. */
+  betaHolds: Map<string, Hold>;
 }
 
 interface Registry {
@@ -39,8 +53,17 @@ const OVERRIDES_PATH = path.resolve(
 const SEVERITIES: ReadonlySet<string> = new Set<Severity>(['normal', 'security', 'deprecated']);
 const GHSA_ID = /^GHSA(-[0-9a-z]{4}){3}$/;
 // The keys the file may hold; any other key (a misspelt one) makes it invalid.
-const FILE_KEYS: ReadonlySet<string> = new Set(['_doc', 'minimumSupported', 'severities']);
+const FILE_KEYS: ReadonlySet<string> = new Set([
+  '_doc', 'minimumSupported', 'severities', 'autoInstallDelayHours', 'holds', 'agentHolds', 'betaHolds',
+]);
 const ENTRY_KEYS: ReadonlySet<string> = new Set(['severity', 'advisory']);
+const HOLD_KEYS: ReadonlySet<string> = new Set(['reason']);
+export const DEFAULT_AUTO_INSTALL_DELAY_HOURS = 48;
+/** The longest delay overrides.json may set: a year. */
+const MAX_AUTO_INSTALL_DELAY_HOURS = 24 * 365;
+export const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+/** The host agent binaries a release must carry before its agent is offered. */
+export const AGENT_ASSETS = ['bulwark-linux-amd64', 'bulwark-linux-arm64'] as const;
 
 // Why the answers don't come from overrides.json's current content: the file is missing, can't be
 // read or is invalid, or it is valid but the registry has not been rebuilt with it, because GitHub's
@@ -112,7 +135,9 @@ function keyNamedTwice(text: string): string | null {
  * object, names a key twice in one object, holds a key other than `_doc`, `minimumSupported` and
  * `severities`, `minimumSupported` is no version, or an entry is malformed: its key is no version,
  * it holds a key other than `severity` and `advisory`, its severity is not one of normal, security,
- * deprecated, or its advisory no comma-separated list of GHSA ids.
+ * deprecated, or its advisory no comma-separated list of GHSA ids. `autoInstallDelayHours` must be a
+ * number of hours from 0 to a year. `holds` and `agentHolds` are keyed by version, `betaHolds` by a
+ * full 40-character commit sha; each entry is an object with at most a `reason` string.
  */
 export function parseOverrides(text: string): Overrides {
   const parsed: unknown = JSON.parse(text);
@@ -143,10 +168,39 @@ export function parseOverrides(text: string): Overrides {
     }
     out.set(version, { severity: entry.severity as Severity, advisory: typeof advisory === 'string' ? advisory : null });
   }
+  const { autoInstallDelayHours } = parsed;
+  if (autoInstallDelayHours !== undefined && (typeof autoInstallDelayHours !== 'number'
+    || !Number.isFinite(autoInstallDelayHours) || autoInstallDelayHours < 0
+    || autoInstallDelayHours > MAX_AUTO_INSTALL_DELAY_HOURS)) {
+    throw new Error(`autoInstallDelayHours is not a number of hours from 0 to ${MAX_AUTO_INSTALL_DELAY_HOURS}`);
+  }
+  const isVersionKey = (key: string) => parse(key) !== null && key === normalize(key);
   return {
     minimumSupported: typeof minimumSupported === 'string' ? normalize(minimumSupported) : null,
     severities: out,
+    autoInstallDelayHours: autoInstallDelayHours ?? DEFAULT_AUTO_INSTALL_DELAY_HOURS,
+    holds: parseHolds('holds', parsed.holds, isVersionKey, 'a version'),
+    agentHolds: parseHolds('agentHolds', parsed.agentHolds, isVersionKey, 'a version'),
+    betaHolds: parseHolds('betaHolds', parsed.betaHolds, (key) => COMMIT_SHA.test(key), 'a 40-character commit sha'),
   };
+}
+
+function parseHolds(name: string, value: unknown, validKey: (key: string) => boolean, keyKind: string): Map<string, Hold> {
+  if (value === undefined) return new Map();
+  if (!isObject(value)) throw new Error(`${name} is not an object`);
+  const out = new Map<string, Hold>();
+  for (const [key, entry] of Object.entries(value)) {
+    const at = `${name}[${JSON.stringify(key).slice(0, 48)}]`;
+    if (!validKey(key)) throw new Error(`${at}: the key is not ${keyKind}`);
+    if (!isObject(entry)) throw new Error(`${at} is not an object`);
+    const unknownEntryKey = Object.keys(entry).find((k) => !HOLD_KEYS.has(k));
+    if (unknownEntryKey !== undefined) throw new Error(`${at}: unknown key ${JSON.stringify(unknownEntryKey).slice(0, 40)}`);
+    if (entry.reason !== undefined && typeof entry.reason !== 'string') throw new Error(`${at}.reason is not a string`);
+    const normalizedKey = key.toLowerCase();
+    if (out.has(normalizedKey)) throw new Error(`${at}: named twice`);
+    out.set(normalizedKey, { reason: entry.reason ?? null });
+  }
+  return out;
 }
 
 function keepPrevious(problem: OverridesProblem, reason: string, previous: Overrides | null): Overrides {
@@ -205,6 +259,7 @@ export interface GithubRelease {
   published_at: string | null;
   draft: boolean;
   prerelease: boolean;
+  assets?: Array<{ name: string }>;
 }
 
 async function fetchReleases(): Promise<GithubRelease[]> {
@@ -265,6 +320,7 @@ export async function refresh(sources: RefreshSources = {}): Promise<void> {
       severity: override?.severity ?? 'normal',
       advisory: override?.advisory ?? null,
       prerelease: r.prerelease || parsed.pre !== null,
+      agentAssets: AGENT_ASSETS.every((name) => (r.assets ?? []).some((a) => a.name === name)),
     });
   }
 
@@ -282,6 +338,7 @@ export async function refresh(sources: RefreshSources = {}): Promise<void> {
       severity: override.severity,
       advisory: override.advisory,
       prerelease: parsed.pre !== null,
+      agentAssets: false,
     });
   }
 
@@ -462,4 +519,83 @@ export function snapshot(): {
     overridesStale: problem !== null,
     overridesProblem: problem,
   };
+}
+
+/** The overrides last read from a valid overrides.json; null before the first one. */
+export function currentOverrides(): Overrides | null {
+  return overrides;
+}
+
+export interface UpdateCandidate {
+  version: string;
+  commit: string | null;
+  releasedAt: string;
+  severity: 'normal' | 'security';
+  advisory: string | null;
+  held: boolean;
+  autoInstallAfter: string;
+}
+
+/** The most candidates one answer lists: the newest ones. */
+export const MAX_CANDIDATES = 50;
+
+/**
+ * Stable releases newer than `fromRaw`, oldest first, the newest MAX_CANDIDATES of them. Pre-releases,
+ * deprecated releases and versions known only from overrides.json (no published release) never show.
+ * Each release may install itself `autoInstallDelayHours` after it was published, at once when it or a
+ * release between `fromRaw` and it is a security release. Holds, delay and security flags come from
+ * the last valid overrides.json, so a hold works even while GitHub can't be reached. `fromRaw` must
+ * parse.
+ */
+export function stableCandidates(fromRaw: string): UpdateCandidate[] {
+  const from = parse(normalize(fromRaw));
+  if (!from) throw new Error('not a version');
+  const o = overrides;
+  const delayMs = (o?.autoInstallDelayHours ?? DEFAULT_AUTO_INSTALL_DELAY_HOURS) * 3600 * 1000;
+  const newer = [...current.entries.values()]
+    .filter((e) => !e.prerelease && e.released !== null && e.url !== null)
+    .map((e) => ({ e, p: parse(e.version)! }))
+    .filter(({ p }) => compare(p, from) > 0)
+    .sort((a, b) => compare(a.p, b.p));
+  const out: UpdateCandidate[] = [];
+  let securityOnTheWay = false;
+  for (const { e } of newer) {
+    const flag = o?.severities.get(e.version);
+    const severity = flag?.severity ?? e.severity;
+    if (severity === 'deprecated') continue;
+    const released = Date.parse(e.released!);
+    if (!Number.isFinite(released)) continue;
+    if (severity === 'security') securityOnTheWay = true;
+    out.push({
+      version: e.version,
+      commit: null,
+      releasedAt: new Date(released).toISOString(),
+      severity: severity === 'security' ? 'security' : 'normal',
+      advisory: severity === 'security' ? (flag?.advisory ?? e.advisory) : null,
+      held: o?.holds.has(e.version) ?? false,
+      autoInstallAfter: new Date(securityOnTheWay ? released : released + delayMs).toISOString(),
+    });
+  }
+  return out.slice(-MAX_CANDIDATES);
+}
+
+/**
+ * The newest stable release whose host agent can be installed: not a pre-release, not deprecated, not
+ * held in `holds` or `agentHolds`, and with both AGENT_ASSETS attached. Null when there is none.
+ */
+export function agentVersion(): string | null {
+  const o = overrides;
+  let best: VersionEntry | null = null;
+  for (const e of current.entries.values()) {
+    if (e.prerelease || !e.agentAssets) continue;
+    if ((o?.severities.get(e.version)?.severity ?? e.severity) === 'deprecated') continue;
+    if (o?.holds.has(e.version) || o?.agentHolds.has(e.version)) continue;
+    if (!best || compare(parse(e.version)!, parse(best.version)!) > 0) best = e;
+  }
+  return best?.version ?? null;
+}
+
+/** When the stable list was last read from GitHub. */
+export function releasesFetchedAt(): string {
+  return current.fetchedAt;
 }

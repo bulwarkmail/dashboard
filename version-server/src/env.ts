@@ -30,8 +30,9 @@ function num(name: string, fallback: number): number {
 /** The longest delay a Node timer holds; setInterval runs anything longer after 1 ms. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 /**
- * The shortest refresh interval: 2 minutes. Each refresh asks GitHub once, so both refreshes at the
- * minimum make 60 requests an hour, GitHub's limit for an address without a token.
+ * The shortest refresh interval: 2 minutes. Each refresh asks GitHub once, so two refreshes at the
+ * minimum make 60 requests an hour, GitHub's limit for an address without a token; with all three
+ * at the minimum a token is needed.
  */
 const MIN_INTERVAL_MS = 2 * 60 * 1000;
 
@@ -68,4 +69,6 @@ export const env = {
   // Polled more often than the webmail releases so a new APK is served soon
   // after it is attached. 10 minutes = 6 req/h, well inside the anonymous limit.
   androidRefreshIntervalMs: interval('VERSION_SERVER_ANDROID_REFRESH_MS', 10 * 60 * 1000),
+  // Beta builds of webmail main for the update feed, polled like the Android releases.
+  betaRefreshIntervalMs: interval('VERSION_SERVER_BETA_REFRESH_MS', 10 * 60 * 1000),
 };

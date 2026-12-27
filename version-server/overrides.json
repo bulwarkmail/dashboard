@@ -46,6 +46,10 @@
       "severity": "security",
       "advisory": "GHSA-7jcq-9gcf-7j7m"
     },
+    "1.26.1": {
+      "severity": "security",
+      "advisory": "GHSA-pxfp-98hr-25vg, GHSA-ggp6-rpgq-87h8, GHSA-v3v8-mmpf-h5mx, GHSA-xj9x-q9fp-j2j2, GHSA-37cc-846g-hr73, GHSA-48xp-xgr7-c792"
+    },
     "1.22.3": {
       "severity": "security",
       "advisory": "GHSA-8wj9-vc47-pc82, GHSA-63rh-fm5w-78j5, GHSA-r8v3-4qf2-r9vw, GHSA-pmmg-m7qg-j2x4, GHSA-r95c-92m9-gxcj, GHSA-qxv2-q3jg-79ww"

@@ -384,20 +384,24 @@ type Flag = { severity: Severity; advisory: string | null };
 const advisoryIds = (advisory: string | null) => (advisory ?? '').split(',').map((id) => id.trim()).filter(Boolean);
 
 /**
- * Tells whether a security release has nothing new for `running`: every advisory it names is also
- * named by a flagged release of the running version's own line (same major and minor), up to that
- * version. 1.22.4 has the fix of 1.25.2, though 1.25.2 is newer. A flag without advisories always counts.
+ * What a security release has for `running`: its advisories without those a flagged release of the
+ * running version's own line (same major and minor), up to that version, names as well. 1.22.4 has
+ * the fix of 1.25.2, though 1.25.2 is newer. Null when nothing is left: the release is then no
+ * security update for `running`. A flag without advisories always counts.
  */
-function fixedInOwnLine(running: ParsedVersion, flags: Iterable<[string, Flag]>): (flag: Flag) => boolean {
+function newFor(running: ParsedVersion, flags: Iterable<[string, Flag]>): (flag: Flag) => Flag | null {
   const fixed = new Set<string>();
   for (const [version, flag] of flags) {
     const p = parse(version);
     if (!p || flag.severity !== 'security' || p.major !== running.major || p.minor !== running.minor) continue;
     if (compare(p, running) <= 0) for (const id of advisoryIds(flag.advisory)) fixed.add(id);
   }
-  return ({ advisory }) => {
+  return ({ severity, advisory }) => {
+    if (severity !== 'security') return null;
     const ids = advisoryIds(advisory);
-    return ids.length > 0 && ids.every((id) => fixed.has(id));
+    const left = ids.filter((id) => !fixed.has(id));
+    if (ids.length > 0 && left.length === 0) return null;
+    return { severity, advisory: left.length > 0 ? left.join(', ') : advisory };
   };
 }
 
@@ -405,7 +409,7 @@ function fixedInOwnLine(running: ParsedVersion, flags: Iterable<[string, Flag]>)
 //   - current below minimumSupported     → "deprecated"
 //   - current itself flagged deprecated  → "deprecated"
 //   - any newer version with severity=security  → "security" (point url at it),
-//     unless the running version's own line has the same fixes (fixedInOwnLine)
+//     unless the running version's own line has the same fixes (newFor)
 //   - any newer version (normal)         → "normal" (point url at latest)
 //   - else                               → "none"
 //
@@ -471,13 +475,13 @@ export function lookup(currentRaw: string): LookupResult {
   // Find newer entries.
   let newestSecurity: VersionEntry | null = null;
   let newestNormal: VersionEntry | null = null;
-  const alreadyFixed = fixedInOwnLine(currentParsed, reg.entries);
+  const forThis = newFor(currentParsed, reg.entries);
   for (const e of reg.entries.values()) {
     const p = parse(e.version);
     if (!p) continue;
     if (compare(p, currentParsed) <= 0) continue;
     if (e.severity === 'deprecated' || e.prerelease) continue;
-    if (e.severity === 'security' && !alreadyFixed(e)) {
+    if (forThis(e)) {
       if (!newestSecurity || compare(p, parse(newestSecurity.version)!) > 0) {
         newestSecurity = e;
       }
@@ -496,7 +500,7 @@ export function lookup(currentRaw: string): LookupResult {
       updateAvailable: true,
       severity: 'security',
       url: newestSecurity.url,
-      advisory: newestSecurity.advisory,
+      advisory: forThis(newestSecurity)?.advisory ?? null,
       checkedAt,
     };
   }
@@ -582,7 +586,7 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
     .filter(({ p }) => compare(p, from) > 0)
     .sort((a, b) => compare(a.p, b.p));
   const out: UpdateCandidate[] = [];
-  const alreadyFixed = fixedInOwnLine(from, o?.severities ?? []);
+  const forThis = newFor(from, o?.severities ?? []);
   let securityOnTheWay = false;
   for (const { e } of newer) {
     const flag = o?.severities.get(e.version);
@@ -590,15 +594,14 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
     if (severity === 'deprecated') continue;
     const released = Date.parse(e.released!);
     if (!Number.isFinite(released)) continue;
-    const advisory = flag?.advisory ?? e.advisory;
-    const security = severity === 'security' && !alreadyFixed({ severity, advisory });
+    const security = forThis({ severity, advisory: flag?.advisory ?? e.advisory });
     if (security) securityOnTheWay = true;
     out.push({
       version: e.version,
       commit: null,
       releasedAt: new Date(released).toISOString(),
       severity: security ? 'security' : 'normal',
-      advisory: security ? advisory : null,
+      advisory: security?.advisory ?? null,
       held: o?.holds.has(e.version) ?? false,
       autoInstallAfter: new Date(securityOnTheWay ? released : released + delayMs).toISOString(),
     });

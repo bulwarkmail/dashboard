@@ -34,6 +34,10 @@ test('a version whose own line has the fix gets an ordinary update', async () =>
 test('a security release with one more fix, or without advisories, still counts', async () => {
   await load({ '1.22.4': A, '1.25.2': `${A}, ${B}` });
   assert.equal(lookup('1.22.4').severity, 'security');
+  // And names only that one.
+  assert.equal(lookup('1.22.4').advisory, B);
+  assert.equal(stableCandidates('1.22.4').find((c) => c.version === '1.25.2')!.advisory, B);
+  assert.equal(lookup('1.22.3').advisory, `${A}, ${B}`);
   await load({ '1.22.4': A, '1.25.2': null });
   assert.equal(lookup('1.22.4').severity, 'security');
 });

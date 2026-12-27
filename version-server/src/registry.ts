@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { env } from './env.js';
 import { log } from './log.js';
-import { compare, normalize, parse } from './semver.js';
+import { compare, normalize, parse, type ParsedVersion } from './semver.js';
 
 export type Severity = 'normal' | 'security' | 'deprecated';
 
@@ -379,10 +379,33 @@ export interface LookupResult {
   checkedAt: string;
 }
 
+type Flag = { severity: Severity; advisory: string | null };
+
+const advisoryIds = (advisory: string | null) => (advisory ?? '').split(',').map((id) => id.trim()).filter(Boolean);
+
+/**
+ * Tells whether a security release has nothing new for `running`: every advisory it names is also
+ * named by a flagged release of the running version's own line (same major and minor), up to that
+ * version. 1.22.4 has the fix of 1.25.2, though 1.25.2 is newer. A flag without advisories always counts.
+ */
+function fixedInOwnLine(running: ParsedVersion, flags: Iterable<[string, Flag]>): (flag: Flag) => boolean {
+  const fixed = new Set<string>();
+  for (const [version, flag] of flags) {
+    const p = parse(version);
+    if (!p || flag.severity !== 'security' || p.major !== running.major || p.minor !== running.minor) continue;
+    if (compare(p, running) <= 0) for (const id of advisoryIds(flag.advisory)) fixed.add(id);
+  }
+  return ({ advisory }) => {
+    const ids = advisoryIds(advisory);
+    return ids.length > 0 && ids.every((id) => fixed.has(id));
+  };
+}
+
 // Decision logic:
 //   - current below minimumSupported     → "deprecated"
 //   - current itself flagged deprecated  → "deprecated"
-//   - any newer version with severity=security  → "security" (point url at it)
+//   - any newer version with severity=security  → "security" (point url at it),
+//     unless the running version's own line has the same fixes (fixedInOwnLine)
 //   - any newer version (normal)         → "normal" (point url at latest)
 //   - else                               → "none"
 //
@@ -448,12 +471,13 @@ export function lookup(currentRaw: string): LookupResult {
   // Find newer entries.
   let newestSecurity: VersionEntry | null = null;
   let newestNormal: VersionEntry | null = null;
+  const alreadyFixed = fixedInOwnLine(currentParsed, reg.entries);
   for (const e of reg.entries.values()) {
     const p = parse(e.version);
     if (!p) continue;
     if (compare(p, currentParsed) <= 0) continue;
     if (e.severity === 'deprecated' || e.prerelease) continue;
-    if (e.severity === 'security') {
+    if (e.severity === 'security' && !alreadyFixed(e)) {
       if (!newestSecurity || compare(p, parse(newestSecurity.version)!) > 0) {
         newestSecurity = e;
       }
@@ -543,7 +567,7 @@ export const MAX_CANDIDATES = 50;
  * Stable releases newer than `fromRaw`, oldest first, the newest MAX_CANDIDATES of them. Pre-releases,
  * deprecated releases and versions known only from overrides.json (no published release) never show.
  * Each release may install itself `autoInstallDelayHours` after it was published, at once when it or a
- * release between `fromRaw` and it is a security release. Holds, delay and security flags come from
+ * release between `fromRaw` and it is a security release with something new for `fromRaw`. Holds, delay and security flags come from
  * the last valid overrides.json, so a hold works even while GitHub can't be reached. `fromRaw` must
  * parse.
  */
@@ -558,6 +582,7 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
     .filter(({ p }) => compare(p, from) > 0)
     .sort((a, b) => compare(a.p, b.p));
   const out: UpdateCandidate[] = [];
+  const alreadyFixed = fixedInOwnLine(from, o?.severities ?? []);
   let securityOnTheWay = false;
   for (const { e } of newer) {
     const flag = o?.severities.get(e.version);
@@ -565,13 +590,15 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
     if (severity === 'deprecated') continue;
     const released = Date.parse(e.released!);
     if (!Number.isFinite(released)) continue;
-    if (severity === 'security') securityOnTheWay = true;
+    const advisory = flag?.advisory ?? e.advisory;
+    const security = severity === 'security' && !alreadyFixed({ severity, advisory });
+    if (security) securityOnTheWay = true;
     out.push({
       version: e.version,
       commit: null,
       releasedAt: new Date(released).toISOString(),
-      severity: severity === 'security' ? 'security' : 'normal',
-      advisory: severity === 'security' ? (flag?.advisory ?? e.advisory) : null,
+      severity: security ? 'security' : 'normal',
+      advisory: security ? advisory : null,
       held: o?.holds.has(e.version) ?? false,
       autoInstallAfter: new Date(securityOnTheWay ? released : released + delayMs).toISOString(),
     });

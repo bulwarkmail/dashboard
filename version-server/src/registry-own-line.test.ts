@@ -42,6 +42,14 @@ test('a security release with one more fix, or without advisories, still counts'
   assert.equal(lookup('1.22.4').severity, 'security');
 });
 
+test('the link goes to the newest security release, also when an older one has the missing fix', async () => {
+  // 1.22.4 lacks A, the fix of 1.25.1. It has B, but 1.25.1 doesn't.
+  await load({ '1.22.4': B, '1.25.1': A, '1.25.2': B });
+  assert.deepEqual([lookup('1.22.4').severity, lookup('1.22.4').url], ['security', 'https://example.org/1.25.2']);
+  assert.equal(lookup('1.22.4').advisory, A);
+  assert.equal(lookup('1.25.1').url, 'https://example.org/1.25.2');
+});
+
 test('the shipped file: 1.22.4 has the fixes of 1.25.2, 1.22.3 does not', async () => {
   await refresh({ releases, overridesText: () => fs.readFileSync(new URL('../overrides.json', import.meta.url), 'utf8') });
   for (const v of ['1.22.2', '1.22.3', '1.25.1']) assert.equal(lookup(v).severity, 'security', v);

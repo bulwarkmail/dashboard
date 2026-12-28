@@ -408,8 +408,9 @@ function newFor(running: ParsedVersion, flags: Iterable<[string, Flag]>): (flag:
 // Decision logic:
 //   - current below minimumSupported     → "deprecated"
 //   - current itself flagged deprecated  → "deprecated"
-//   - any newer version with severity=security  → "security" (point url at it),
-//     unless the running version's own line has the same fixes (newFor)
+//   - any newer version with severity=security  → "security", unless the running
+//     version's own line has the same fixes (newFor). The url is the newest
+//     security release: an older one may lack the fixes that came after it.
 //   - any newer version (normal)         → "normal" (point url at latest)
 //   - else                               → "none"
 //
@@ -474,6 +475,8 @@ export function lookup(currentRaw: string): LookupResult {
 
   // Find newer entries.
   let newestSecurity: VersionEntry | null = null;
+  // The newest security release, also when it has nothing new for this version itself.
+  let newestFlagged: VersionEntry | null = null;
   let newestNormal: VersionEntry | null = null;
   const forThis = newFor(currentParsed, reg.entries);
   for (const e of reg.entries.values()) {
@@ -481,6 +484,7 @@ export function lookup(currentRaw: string): LookupResult {
     if (!p) continue;
     if (compare(p, currentParsed) <= 0) continue;
     if (e.severity === 'deprecated' || e.prerelease) continue;
+    if (e.severity === 'security' && (!newestFlagged || compare(p, parse(newestFlagged.version)!) > 0)) newestFlagged = e;
     if (forThis(e)) {
       if (!newestSecurity || compare(p, parse(newestSecurity.version)!) > 0) {
         newestSecurity = e;
@@ -492,14 +496,14 @@ export function lookup(currentRaw: string): LookupResult {
     }
   }
 
-  if (newestSecurity) {
+  if (newestSecurity && newestFlagged) {
     return {
       schema: 1,
       current: currentNormalized,
       latest: reg.latest,
       updateAvailable: true,
       severity: 'security',
-      url: newestSecurity.url,
+      url: newestFlagged.url,
       advisory: forThis(newestSecurity)?.advisory ?? null,
       checkedAt,
     };

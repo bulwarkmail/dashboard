@@ -67,7 +67,7 @@ test('the shipped overrides.json is taken as it is on disk, with either line end
   assert.equal(lookup('1.4.9').severity, 'security');
   const newestFlagged = Object.keys(expected.severities).filter((v) => expected.severities[v].severity === 'security')
     .sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1)!;
-  assert.equal(lookup('1.15.0').advisory, expected.severities[newestFlagged].advisory);
+  assert.equal(lookup('1.15.0').advisory, expected.severities[newestFlagged].advisory ?? null);
   assert.deepEqual(seen.filter((s) => s.msg.startsWith('overrides.')), []);
 });
 

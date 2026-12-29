@@ -46,6 +46,9 @@
       "severity": "security",
       "advisory": "GHSA-7jcq-9gcf-7j7m"
     },
+    "1.26.3": {
+      "severity": "security"
+    },
     "1.26.2": {
       "severity": "security",
       "advisory": "GHSA-w4qh-33j3-fm59"

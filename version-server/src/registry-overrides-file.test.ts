@@ -9,10 +9,11 @@ import { fileURLToPath } from 'node:url';
 import { log } from './log.js';
 import { lookup, nextOverrides, parseOverrides, refresh, snapshot, type GithubRelease } from './registry.js';
 
-const RELEASES: GithubRelease[] = ['0.9.0', '1.0.0', '1.4.9', '1.4.10', '1.4.11', '1.5.0', '1.9.0', '1.9.2', '1.10.0', '1.16.0', '1.17.0'].map((v) => ({
+const published = (versions: string[]): GithubRelease[] => versions.map((v) => ({
   tag_name: `v${v}`, name: `v${v}`, html_url: `https://example.org/releases/v${v}`,
   published_at: '2026-01-01T00:00:00Z', draft: false, prerelease: false,
 }));
+const RELEASES = published(['0.9.0', '1.0.0', '1.4.9', '1.4.10', '1.4.11', '1.5.0', '1.9.0', '1.9.2', '1.10.0', '1.16.0', '1.17.0']);
 const releases = async () => RELEASES;
 const down = async (): Promise<GithubRelease[]> => { throw new Error('GitHub releases HTTP 503'); };
 const A = 'GHSA-4356-876g-rfmh';
@@ -59,8 +60,8 @@ test('the shipped overrides.json is taken as it is on disk, with either line end
       assert.deepEqual(parsed.severities.get(version), { severity: entry.severity, advisory: entry.advisory ?? null }, `${what}: ${version}`);
     }
   }
-  // And through a refresh: every flag of the file shows in the answers.
-  await refresh({ releases, overridesText: () => text });
+  // And through a refresh with the releases it names: every flag of the file shows in the answers.
+  await refresh({ releases: async () => [...RELEASES, ...published(Object.keys(expected.severities))], overridesText: () => text });
   assert.equal(snapshot().overridesStale, false);
   assert.equal(snapshot().minimumSupported, '1.0.0');
   assert.equal(lookup('0.9.0').severity, 'deprecated');

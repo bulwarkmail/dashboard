@@ -37,6 +37,11 @@ export interface Overrides {
   betaHolds: Map<string, Hold>;
 }
 
+/** False for a version known only from overrides.json: withdrawn, or not published yet. Nobody can install it. */
+function isPublished(e: VersionEntry): boolean {
+  return e.released !== null && e.url !== null;
+}
+
 interface Registry {
   fetchedAt: string;
   latest: string | null;
@@ -342,10 +347,10 @@ export async function refresh(sources: RefreshSources = {}): Promise<void> {
     });
   }
 
-  // Latest = highest non-prerelease version that isn't flagged deprecated.
+  // Latest = highest published non-prerelease version that isn't flagged deprecated.
   let latest: string | null = null;
   for (const e of entries.values()) {
-    if (e.severity === 'deprecated' || e.prerelease) continue;
+    if (e.severity === 'deprecated' || e.prerelease || !isPublished(e)) continue;
     const p = parse(e.version);
     if (!p) continue;
     if (!latest || compare(p, parse(latest)!) > 0) latest = e.version;
@@ -414,6 +419,10 @@ function newFor(running: ParsedVersion, flags: Iterable<[string, Flag]>): (flag:
 //   - any newer version (normal)         → "normal" (point url at latest)
 //   - else                               → "none"
 //
+// A version known only from overrides.json is never offered. The fixes of a
+// security release without a release on GitHub count once a published version
+// above it has them; the url is that version's then.
+//
 // Pre-releases (betas) are never offered as updates, not even to someone
 // already running a beta: the beta channel updates itself. A beta install is
 // told to update once a stable release above it ships (1.11.0 > 1.11.0-beta.2).
@@ -473,7 +482,9 @@ export function lookup(currentRaw: string): LookupResult {
     };
   }
 
-  // Find newer entries.
+  // Find newer entries. What is above the newest published release can't be installed.
+  const target = reg.entries.get(reg.latest ?? '');
+  const targetAt = target && parse(target.version);
   let newestSecurity: VersionEntry | null = null;
   // The newest security release, also when it has nothing new for this version itself.
   let newestFlagged: VersionEntry | null = null;
@@ -482,28 +493,30 @@ export function lookup(currentRaw: string): LookupResult {
   for (const e of reg.entries.values()) {
     const p = parse(e.version);
     if (!p) continue;
-    if (compare(p, currentParsed) <= 0) continue;
+    if (compare(p, currentParsed) <= 0 || !targetAt || compare(p, targetAt) > 0) continue;
     if (e.severity === 'deprecated' || e.prerelease) continue;
-    if (e.severity === 'security' && (!newestFlagged || compare(p, parse(newestFlagged.version)!) > 0)) newestFlagged = e;
+    if (e.severity === 'security' && isPublished(e) && (!newestFlagged || compare(p, parse(newestFlagged.version)!) > 0)) newestFlagged = e;
     if (forThis(e)) {
       if (!newestSecurity || compare(p, parse(newestSecurity.version)!) > 0) {
         newestSecurity = e;
       }
-    } else {
+    } else if (isPublished(e)) {
       if (!newestNormal || compare(p, parse(newestNormal.version)!) > 0) {
         newestNormal = e;
       }
     }
   }
 
-  if (newestSecurity && newestFlagged) {
+  if (newestSecurity) {
+    // Published and flagged itself, else the release that came after it.
+    const linked = newestFlagged && compare(parse(newestFlagged.version)!, parse(newestSecurity.version)!) >= 0 ? newestFlagged : target;
     return {
       schema: 1,
       current: currentNormalized,
       latest: reg.latest,
       updateAvailable: true,
       severity: 'security',
-      url: newestFlagged.url,
+      url: linked?.url ?? null,
       advisory: forThis(newestSecurity)?.advisory ?? null,
       checkedAt,
     };
@@ -585,7 +598,7 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
   const o = overrides;
   const delayMs = (o?.autoInstallDelayHours ?? DEFAULT_AUTO_INSTALL_DELAY_HOURS) * 3600 * 1000;
   const newer = [...current.entries.values()]
-    .filter((e) => !e.prerelease && e.released !== null && e.url !== null)
+    .filter((e) => !e.prerelease && isPublished(e))
     .map((e) => ({ e, p: parse(e.version)! }))
     .filter(({ p }) => compare(p, from) > 0)
     .sort((a, b) => compare(a.p, b.p));
@@ -594,11 +607,11 @@ export function stableCandidates(fromRaw: string): UpdateCandidate[] {
   let securityOnTheWay = false;
   for (const { e } of newer) {
     const flag = o?.severities.get(e.version);
-    const severity = flag?.severity ?? e.severity;
+    const severity = flag?.severity ?? 'normal';
     if (severity === 'deprecated') continue;
     const released = Date.parse(e.released!);
     if (!Number.isFinite(released)) continue;
-    const security = forThis({ severity, advisory: flag?.advisory ?? e.advisory });
+    const security = forThis({ severity, advisory: flag?.advisory ?? null });
     if (security) securityOnTheWay = true;
     out.push({
       version: e.version,
@@ -622,7 +635,7 @@ export function agentVersion(): string | null {
   let best: VersionEntry | null = null;
   for (const e of current.entries.values()) {
     if (e.prerelease || !e.agentAssets) continue;
-    if ((o?.severities.get(e.version)?.severity ?? e.severity) === 'deprecated') continue;
+    if (o?.severities.get(e.version)?.severity === 'deprecated') continue;
     if (o?.holds.has(e.version) || o?.agentHolds.has(e.version)) continue;
     if (!best || compare(parse(e.version)!, parse(best.version)!) > 0) best = e;
   }

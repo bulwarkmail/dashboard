@@ -121,6 +121,21 @@ test('a hold applies at the next refresh even while GitHub is down', async () =>
   assert.equal(feed({ channel: 'stable', v: '1.24.0' }).candidates[0].held, true);
 });
 
+test('a removed flag is gone at the next refresh even while GitHub is down', async () => {
+  const down = async (): Promise<GithubRelease[]> => { throw new Error('GitHub releases HTTP 503'); };
+  const flagged = { severities: { '1.24.0': { severity: 'security', advisory: GHSA }, '1.24.1': { severity: 'deprecated' } } };
+  await refresh({ releases: async () => RELEASES.map((r) => ({ ...r, assets: AGENT })), overridesText: () => JSON.stringify(flagged) });
+  const before = feed({ channel: 'stable', v: '1.23.0' });
+  assert.deepEqual(before.candidates.map((c) => [c.version, c.severity]), [['1.24.0', 'security']]);
+  assert.equal(before.agent.version, '1.24.0');
+  await refresh({ releases: down, overridesText: () => JSON.stringify({ severities: {} }) });
+  const after = feed({ channel: 'stable', v: '1.23.0' });
+  assert.deepEqual(after.candidates.map((c) => [c.version, c.severity, c.advisory, c.autoInstallAfter]), [
+    ['1.24.0', 'normal', null, H(48, day(7))], ['1.24.1', 'normal', null, H(48, day(8))],
+  ]);
+  assert.equal(after.agent.version, '1.24.1');
+});
+
 test('the agent version is the newest stable, unheld release with both binaries', async () => {
   const text = (extra: object) => JSON.stringify({ ...base, ...extra });
   // Today: no release has them (only a beta does), so there is no agent.

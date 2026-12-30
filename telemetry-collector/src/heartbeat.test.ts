@@ -86,3 +86,17 @@ test('a desktop heartbeat isn\'t counted among the instances ever seen', async (
   await storeHeartbeat(validate(desktop, NOW)!, NOW);
   assert.equal(calls.some((c) => c.sql.startsWith('INSERT INTO instance_meta')), false);
 });
+
+test('a schema 2 desktop heartbeat keeps its error counts without adding instance_meta', async (t) => {
+  const calls = mockDb(t);
+  const desktopError = { ...error, version: '0.3.0-beta.1+desktop' };
+  await storeHeartbeat(validate({ ...desktop, schema: '2', errors: [desktopError] }, NOW)!, NOW);
+  const heartbeat = JSON.parse(heartbeatInsert(calls).params[2] as string);
+  assert.equal('errors' in heartbeat, false);
+  assert.equal(calls.some((c) => c.sql.startsWith('INSERT INTO instance_meta')), false);
+  assert.deepEqual(calls.map((c) => c.sql.split(' ').slice(0, 3).join(' ')), [
+    'WITH known AS', 'INSERT INTO heartbeats', 'INSERT INTO instance_arrivals', 'BEGIN', 'DELETE FROM error_counts', 'INSERT INTO error_counts', 'COMMIT',
+  ]);
+  const insert = calls.find((c) => c.sql.startsWith('INSERT INTO error_counts'))!;
+  assert.deepEqual(insert.params.slice(0, 5), ['f0c1a2b3-c4d5-4e6f-8a9b-0c1d2e3f4a5b', '2026-11-09', '0123456789abcdef', '0.3.0-beta.1+desktop', 'TypeError']);
+});

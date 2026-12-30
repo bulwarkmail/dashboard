@@ -139,3 +139,64 @@ test('deferred heartbeats promoted days later still update that day\'s permanent
   const dirty = (await pool.query<{ dirty: number }>('SELECT dirty FROM daily_rollups WHERE day = $1', [monday])).rows[0]?.dirty;
   assert.equal(dirty, 0, 'Monday stayed dirty after recomputation');
 });
+
+test('pending heartbeats past the retention window do not overwrite an already-counted day', { skip: !enabled && 'set ROLLUP_TEST_PG=1 and point PG_PORT at a throwaway Postgres' }, async (t) => {
+  await pool.query('TRUNCATE heartbeats, daily_rollups, instance_meta, expired_instances, pending_heartbeats, new_instance_counts, instance_arrivals');
+  const savedRetention = env.retentionDays;
+  const savedMax = env.maxNewInstancesPerDay;
+  env.retentionDays = 5;
+  env.maxNewInstancesPerDay = 5;
+  t.after(() => {
+    env.retentionDays = savedRetention;
+    env.maxNewInstancesPerDay = savedMax;
+  });
+  t.mock.method(log, 'warn', () => {});
+  t.mock.method(log, 'info', () => {});
+
+  const DAY = 86_400_000;
+  const day0 = '2026-11-01';
+  const at = (offsetDays: number) => Date.parse(`${day0}T12:00:00Z`) + offsetDays * DAY;
+  const send = () => storeHeartbeat(validate({
+    schema: '1', instance_id: crypto.randomUUID(), ts: new Date(at(0)).toISOString(),
+    version: '1.21.1', build: 'release', platform: 'docker',
+    node_version: '24.1.0', os_family: 'linux', stalwart_version: '0.16.27',
+    features: { calendar: true, contacts: true, files: false, extensions: false, oauth_enabled: false, smime_enabled: false },
+    counts: { accounts: '2-5', accounts_active_7d: '1', extensions_installed: 0, themes_installed: 0 },
+    uptime_days: 3,
+  }, at(0))!, at(0));
+
+  for (let i = 0; i < 5; i++) assert.equal(await send(), 'stored');
+  assert.equal(await send(), 'deferred');
+
+  await runRollup(at(1));
+  assert.equal(await rolledUp(day0), 5);
+
+  // Six days later (past retentionDays=5), day0's raw heartbeats are pruned.
+  await runRollup(at(6));
+  const rawAfter = Number((await pool.query('SELECT count(*) FROM heartbeats WHERE day = $1', [day0])).rows[0].count);
+  assert.equal(rawAfter, 0);
+
+  // Even if a stale pending row for day0 is still present (e.g. before rollup
+  // purged pending_heartbeats after downtime), promoting it must not re-insert
+  // raw heartbeats or dirty and overwrite day0's historical total.
+  const staleId = crypto.randomUUID();
+  const staleHb = {
+    schema: '1', instance_id: staleId, ts: `${day0}T00:00:00.000Z`, version: '1.21.1',
+    build: 'release', platform: 'docker', node_version: '24.1.0', os_family: 'linux',
+    stalwart_version: '0.16.27',
+    features: { calendar: true, contacts: false, files: false, extensions: false, oauth_enabled: false, smime_enabled: false },
+    counts: { accounts: '2-5', accounts_active_7d: '1', extensions_installed: 0, themes_installed: 0 },
+    uptime_days: 1,
+  };
+  await pool.query(
+    'INSERT INTO pending_heartbeats (instance_id, day, heartbeat) VALUES ($1, $2, $3::jsonb)',
+    [staleId, day0, JSON.stringify(staleHb)],
+  );
+
+  const promoted = await promotePending(at(6));
+  await runRollup(at(7));
+  assert.equal(await rolledUp(day0), 5, 'expired pending row overwrote day0 historical rollup');
+  assert.equal(promoted, 0);
+  const leftover = Number((await pool.query('SELECT count(*) FROM pending_heartbeats WHERE day = $1', [day0])).rows[0].count);
+  assert.equal(leftover, 0, 'expired pending row was not cleaned up');
+});

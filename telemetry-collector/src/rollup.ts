@@ -73,7 +73,8 @@ export async function runRollup(now = Date.now()): Promise<void> {
     await pool.query(`DELETE FROM error_instant_forwards WHERE day < $1`, [cutoff]);
     log.info('rollup.deleted_error_counts', { cutoff, rows: delErrors.rowCount });
     await pool.query(`DELETE FROM new_instance_counts WHERE day < $1`, [cutoff]);
-    const pendingCutoff = new Date(now - PENDING_RETENTION_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const pendingDays = Math.min(PENDING_RETENTION_DAYS, env.retentionDays);
+    const pendingCutoff = new Date(now - pendingDays * 86_400_000).toISOString().slice(0, 10);
     await pool.query(`DELETE FROM pending_heartbeats WHERE day < $1`, [pendingCutoff]);
     await pool.query(`DELETE FROM error_forward_senders WHERE day < $1`, [cutoff]);
     // Instances not seen within the retention window lose their row too, so

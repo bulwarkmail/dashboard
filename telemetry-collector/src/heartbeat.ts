@@ -145,17 +145,25 @@ type WaitingHeartbeat = Omit<CleanHeartbeatV2, 'errors'> & { errors?: CleanHeart
  * were.
  */
 export async function promoteInstance(instanceId: string, now = Date.now()): Promise<number> {
+  const cutoff = new Date(now - env.retentionDays * 86_400_000).toISOString().slice(0, 10);
   const { rows } = await pool.query<{ day: string; heartbeat: CleanHeartbeat | WaitingHeartbeat }>(
     `SELECT to_char(day, 'YYYY-MM-DD') AS day, heartbeat FROM pending_heartbeats
       WHERE instance_id = $1 ORDER BY day`,
     [instanceId],
   );
+  let promoted = 0;
   for (const row of rows) {
-    await writeHeartbeat(row.heartbeat, now);
-    await pool.query('UPDATE daily_rollups SET dirty = dirty + 1 WHERE day = $1', [row.day]);
+    // Raw heartbeats before the retention cutoff are already gone: writing one
+    // deferred row back and marking daily_rollups dirty would recompute that
+    // day from only that row and overwrite its permanent total.
+    if (row.day >= cutoff) {
+      await writeHeartbeat(row.heartbeat, now);
+      await pool.query('UPDATE daily_rollups SET dirty = dirty + 1 WHERE day = $1', [row.day]);
+      promoted++;
+    }
     await pool.query('DELETE FROM pending_heartbeats WHERE instance_id = $1 AND day = $2', [instanceId, row.day]);
   }
-  return rows.length;
+  return promoted;
 }
 
 /**

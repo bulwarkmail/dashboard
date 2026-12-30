@@ -21,7 +21,7 @@ process.env.POSTGRES_TELEMETRY_PASSWORD ??= 'test';
 const { pool, migrate } = await import('./db.js');
 const { env } = await import('./env.js');
 const { log } = await import('./log.js');
-const { storeHeartbeat } = await import('./heartbeat.js');
+const { promoteInstance, storeHeartbeat } = await import('./heartbeat.js');
 const { promotePending } = await import('./pending.js');
 const { runRollup } = await import('./rollup.js');
 const { validate } = await import('./validate.js');
@@ -199,4 +199,46 @@ test('pending heartbeats past the retention window do not overwrite an already-c
   assert.equal(promoted, 0);
   const leftover = Number((await pool.query('SELECT count(*) FROM pending_heartbeats WHERE day = $1', [day0])).rows[0].count);
   assert.equal(leftover, 0, 'expired pending row was not cleaned up');
+});
+
+test('a deferred heartbeat promoted during a day\'s first rollup is still counted', { skip: !enabled && 'set ROLLUP_TEST_PG=1 and point PG_PORT at a throwaway Postgres' }, async (t) => {
+  await pool.query('TRUNCATE heartbeats, daily_rollups, instance_meta, expired_instances, pending_heartbeats, new_instance_counts, instance_arrivals');
+  t.mock.method(log, 'info', () => {});
+
+  const day = '2026-11-05';
+  const id1 = crypto.randomUUID();
+  const id2 = crypto.randomUUID();
+  const make = (id: string) => ({
+    schema: '1', instance_id: id, ts: `${day}T00:00:00.000Z`, version: '1.21.1',
+    build: 'release', platform: 'docker', node_version: '24.1.0', os_family: 'linux',
+    stalwart_version: '0.16.27',
+    features: { calendar: true, contacts: false, files: false, extensions: false, oauth_enabled: false, smime_enabled: false },
+    counts: { accounts: '2-5', accounts_active_7d: '1', extensions_installed: 0, themes_installed: 0 },
+    uptime_days: 3,
+  });
+  await pool.query('INSERT INTO heartbeats (instance_id, day, payload) VALUES ($1, $2, $3::jsonb)', [id1, day, JSON.stringify(make(id1))]);
+  await pool.query('INSERT INTO pending_heartbeats (instance_id, day, heartbeat) VALUES ($1, $2, $3::jsonb)', [id2, day, JSON.stringify(make(id2))]);
+
+  // Simulate promotePending promoting id2 for `day` right after rollupDay's
+  // SELECT snapshot and before its INSERT commits the first daily_rollups row.
+  const runAt = Date.parse('2026-11-10T12:00:00Z');
+  const origQuery = pool.query.bind(pool);
+  let injected = false;
+  pool.query = (async (sql: unknown, params?: unknown) => {
+    if (!injected && typeof sql === 'string' && sql.includes('INSERT INTO daily_rollups')) {
+      injected = true;
+      await promoteInstance(id2, runAt);
+    }
+    return origQuery(sql as never, params as never);
+  }) as typeof pool.query;
+  t.after(() => { pool.query = origQuery; });
+
+  await runRollup(runAt);
+  pool.query = origQuery;
+
+  // Next day's rollup must still see day as dirty and pick up id2.
+  await runRollup(Date.parse('2026-11-11T12:00:00Z'));
+  assert.equal(await rolledUp(day), 2, 'heartbeat promoted during first rollup was missed permanently');
+  const dirty = (await pool.query<{ dirty: number }>('SELECT dirty FROM daily_rollups WHERE day = $1', [day])).rows[0]?.dirty;
+  assert.equal(dirty, 0);
 });

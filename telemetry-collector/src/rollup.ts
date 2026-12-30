@@ -120,6 +120,7 @@ async function rollupDay(day: string): Promise<void> {
     feature_adoption: Record<string, number>;
     account_buckets: Record<string, number>;
     dirty: number | null;
+    raw_rows: number;
   }>(
     `WITH src AS (
        SELECT payload FROM heartbeats WHERE day = $1
@@ -149,7 +150,8 @@ async function rollupDay(day: string): Promise<void> {
             GROUP BY k
           ) x)                                                                                                            AS feature_adoption,
        (SELECT jsonb_object_agg(accounts_bucket, c) FROM (SELECT accounts_bucket, count(*) AS c FROM server_base GROUP BY accounts_bucket) x) AS account_buckets,
-       (SELECT dirty FROM daily_rollups WHERE day = $1) AS dirty`,
+       (SELECT dirty FROM daily_rollups WHERE day = $1) AS dirty,
+       (SELECT count(*) FROM src)::int AS raw_rows`,
     [day],
   );
   const row = r.rows[0];
@@ -175,5 +177,13 @@ async function rollupDay(day: string): Promise<void> {
       row.account_buckets ?? {},
       row.dirty ?? 0,
     ],
+  );
+  // If a deferred heartbeat was promoted between our SELECT and INSERT before
+  // a daily_rollups row existed for this day, its UPDATE touched 0 rows.
+  await pool.query(
+    `UPDATE daily_rollups SET dirty = dirty + 1
+      WHERE day = $1 AND dirty = 0
+        AND (SELECT count(*) FROM heartbeats WHERE day = $1) > $2`,
+    [day, row.raw_rows ?? 0],
   );
 }

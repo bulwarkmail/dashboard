@@ -47,7 +47,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT count(DISTINCT instance_id) AS value FROM error_counts WHERE day >= current_date - interval '7 days'"
+          "rawSql": "SELECT count(DISTINCT instance_id) AS value FROM error_counts WHERE day >= current_date - 6"
         }
       ]
     },
@@ -126,7 +126,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT name, coalesce(message, '') AS code, fingerprint,\n       count(DISTINCT instance_id) AS instances,\n       count(*) AS instance_days,\n       max(days) AS most_days_in_a_week,\n       (array_agg(frames->0->>'path'))[1] AS top_frame\n     FROM error_counts\n     WHERE version = (SELECT version FROM error_counts GROUP BY version ORDER BY string_to_array(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}'), '.')::int[] DESC NULLS LAST, CASE WHEN version ~ '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}(?:\\+|$)' THEN 1 ELSE 0 END DESC, coalesce(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}-beta\\.(\\d{1,4})(?:\\+|$)')::int, -1) DESC, version ASC LIMIT 1) AND day >= current_date - interval '7 days'\n     GROUP BY name, code, fingerprint\n     ORDER BY instances DESC, instance_days DESC\n     LIMIT 50"
+          "rawSql": "SELECT name, coalesce(message, '') AS code, fingerprint,\n       count(DISTINCT instance_id) AS instances,\n       count(*) AS instance_days,\n       max(days) AS most_days_in_a_week,\n       (array_agg(frames->0->>'path'))[1] AS top_frame\n     FROM error_counts\n     WHERE version = (SELECT version FROM error_counts GROUP BY version ORDER BY string_to_array(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}'), '.')::int[] DESC NULLS LAST, CASE WHEN version ~ '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}(?:\\+|$)' THEN 1 ELSE 0 END DESC, coalesce(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}-beta\\.(\\d{1,4})(?:\\+|$)')::int, -1) DESC, version ASC LIMIT 1) AND day >= current_date - 6\n     GROUP BY name, code, fingerprint\n     ORDER BY instances DESC, instance_days DESC\n     LIMIT 50"
         }
       ]
     },
@@ -177,7 +177,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT fingerprint, version, name, coalesce(message, '') AS code,\n       count(DISTINCT instance_id) AS instances,\n       count(DISTINCT day) AS days\n     FROM error_counts\n     WHERE day >= current_date - interval '30 days'\n     GROUP BY fingerprint, version, name, code\n     ORDER BY instances DESC, days DESC\n     LIMIT 100"
+          "rawSql": "SELECT fingerprint, version, name, coalesce(message, '') AS code,\n       count(DISTINCT instance_id) AS instances,\n       count(DISTINCT day) AS days\n     FROM error_counts\n     WHERE day >= current_date - 29\n     GROUP BY fingerprint, version, name, code\n     ORDER BY instances DESC, days DESC\n     LIMIT 100"
         }
       ]
     }

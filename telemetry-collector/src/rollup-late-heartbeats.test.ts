@@ -19,7 +19,12 @@ const enabled = process.env.ROLLUP_TEST_PG === '1';
 process.env.POSTGRES_TELEMETRY_PASSWORD ??= 'test';
 
 const { pool, migrate } = await import('./db.js');
+const { env } = await import('./env.js');
+const { log } = await import('./log.js');
+const { storeHeartbeat } = await import('./heartbeat.js');
+const { promotePending } = await import('./pending.js');
 const { runRollup } = await import('./rollup.js');
+const { validate } = await import('./validate.js');
 
 const utcDay = (offsetDays = 0) => new Date(Date.now() + offsetDays * 86_400_000).toISOString().slice(0, 10);
 
@@ -89,4 +94,48 @@ test('a day in the future gets no row', { skip: !enabled && 'set ROLLUP_TEST_PG=
   assert.equal(await rolledUp(utcDay(1)), null);
   assert.equal(await rolledUp('2099-01-01'), null);
   assert.equal(await rolledUp(utcDay()), null);
+});
+
+test('deferred heartbeats promoted days later still update that day\'s permanent rollup', { skip: !enabled && 'set ROLLUP_TEST_PG=1 and point PG_PORT at a throwaway Postgres' }, async (t) => {
+  await pool.query('TRUNCATE heartbeats, daily_rollups, instance_meta, expired_instances, pending_heartbeats, new_instance_counts, instance_arrivals');
+  const savedMax = env.maxNewInstancesPerDay;
+  env.maxNewInstancesPerDay = 1;
+  t.after(() => { env.maxNewInstancesPerDay = savedMax; });
+  t.mock.method(log, 'warn', () => {});
+  t.mock.method(log, 'info', () => {});
+
+  const DAY = 86_400_000;
+  const monday = utcDay(-10);
+  const at = (offsetDays: number) => Date.parse(`${monday}T12:00:00Z`) + offsetDays * DAY;
+  const send = (offsetDays: number) => storeHeartbeat(validate({
+    schema: '1', instance_id: crypto.randomUUID(), ts: new Date(at(offsetDays)).toISOString(),
+    version: '1.21.1', build: 'release', platform: 'docker',
+    node_version: '24.1.0', os_family: 'linux', stalwart_version: '0.16.27',
+    features: { calendar: true, contacts: true, files: false, extensions: false, oauth_enabled: false, smime_enabled: false },
+    counts: { accounts: '2-5', accounts_active_7d: '1', extensions_installed: 0, themes_installed: 0 },
+    uptime_days: 3,
+  }, at(offsetDays))!, at(offsetDays));
+
+  // Monday: 1 stored immediately, 2 deferred past the daily limit of 1.
+  assert.equal(await send(0), 'stored');
+  assert.equal(await send(0), 'deferred');
+  assert.equal(await send(0), 'deferred');
+  // Tuesday: Monday is rolled up with 1 instance.
+  await runRollup(at(1));
+  assert.equal(await rolledUp(monday), 1);
+
+  // Wednesday: promotion budget admits the first waiting row; rollup updates Monday to 2.
+  assert.equal(await promotePending(at(2)), 1);
+  await runRollup(at(2));
+  assert.equal(await rolledUp(monday), 2);
+
+  // Thursday (3 days after Monday, outside the 2-day window): budget admits the second waiting row.
+  assert.equal(await promotePending(at(3)), 1);
+  // A heartbeat for Thursday itself stays out of daily_rollups while Thursday is still going on.
+  assert.equal(await send(3), 'stored');
+  await runRollup(at(3));
+  assert.equal(await rolledUp(monday), 3, 'Monday\'s rollup missed the row promoted on Thursday');
+  assert.equal(await rolledUp(new Date(at(3)).toISOString().slice(0, 10)), null, 'today was rolled up before it finished');
+  const dirty = (await pool.query<{ dirty: number }>('SELECT dirty FROM daily_rollups WHERE day = $1', [monday])).rows[0]?.dirty;
+  assert.equal(dirty, 0, 'Monday stayed dirty after recomputation');
 });

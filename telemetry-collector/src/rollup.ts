@@ -4,9 +4,11 @@ import { log } from './log.js';
 
 // Daily job:
 // 1. Compute aggregate counts for each finished UTC day in the heartbeats
-//    table: the days without a row in daily_rollups, and the last two
-//    finished days again, since heartbeats for yesterday still arrive
-//    today. The day still going on gets no row; older rows stay as they are.
+//    table: the days without a row in daily_rollups, the days marked dirty
+//    by a promoted deferred heartbeat, and the last two finished days again,
+//    since heartbeats for yesterday still arrive today. The day still going
+//    on gets no row; older rows stay as they are unless promoted rows land
+//    under them.
 // 2. Update instance_meta first/last/days_seen.
 // 3. Delete heartbeats older than retentionDays, and instance_meta rows of
 //    instances last seen before then. Past the window only daily_rollups
@@ -34,7 +36,7 @@ export async function runRollup(now = Date.now()): Promise<void> {
     const days = await pool.query<{ day: string }>(
       `SELECT DISTINCT to_char(day, 'YYYY-MM-DD') AS day FROM heartbeats
        WHERE day < $1
-         AND (day >= $2 OR day NOT IN (SELECT day FROM daily_rollups))
+         AND (day >= $2 OR day NOT IN (SELECT day FROM daily_rollups WHERE dirty = 0))
        ORDER BY day`,
       [today, recomputeFrom],
     );
@@ -116,6 +118,7 @@ async function rollupDay(day: string): Promise<void> {
     by_os_family: Record<string, number>;
     feature_adoption: Record<string, number>;
     account_buckets: Record<string, number>;
+    dirty: number | null;
   }>(
     `WITH src AS (
        SELECT payload FROM heartbeats WHERE day = $1
@@ -144,7 +147,8 @@ async function rollupDay(day: string): Promise<void> {
             FROM server_base, jsonb_object_keys(features) k
             GROUP BY k
           ) x)                                                                                                            AS feature_adoption,
-       (SELECT jsonb_object_agg(accounts_bucket, c) FROM (SELECT accounts_bucket, count(*) AS c FROM server_base GROUP BY accounts_bucket) x) AS account_buckets`,
+       (SELECT jsonb_object_agg(accounts_bucket, c) FROM (SELECT accounts_bucket, count(*) AS c FROM server_base GROUP BY accounts_bucket) x) AS account_buckets,
+       (SELECT dirty FROM daily_rollups WHERE day = $1) AS dirty`,
     [day],
   );
   const row = r.rows[0];
@@ -158,6 +162,7 @@ async function rollupDay(day: string): Promise<void> {
        by_os_family     = EXCLUDED.by_os_family,
        feature_adoption = EXCLUDED.feature_adoption,
        account_buckets  = EXCLUDED.account_buckets,
+       dirty            = CASE WHEN daily_rollups.dirty = $8 THEN 0 ELSE daily_rollups.dirty END,
        computed_at      = now()`,
     [
       day,
@@ -167,6 +172,7 @@ async function rollupDay(day: string): Promise<void> {
       row.by_os_family ?? {},
       row.feature_adoption ?? {},
       row.account_buckets ?? {},
+      row.dirty ?? 0,
     ],
   );
 }

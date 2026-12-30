@@ -152,6 +152,7 @@ export async function promoteInstance(instanceId: string, now = Date.now()): Pro
   );
   for (const row of rows) {
     await writeHeartbeat(row.heartbeat, now);
+    await pool.query('UPDATE daily_rollups SET dirty = dirty + 1 WHERE day = $1', [row.day]);
     await pool.query('DELETE FROM pending_heartbeats WHERE instance_id = $1 AND day = $2', [instanceId, row.day]);
   }
   return rows.length;

@@ -70,6 +70,10 @@ CREATE TABLE IF NOT EXISTS daily_rollups (
   account_buckets      jsonb   NOT NULL,
   computed_at          timestamptz NOT NULL DEFAULT now()
 );
+-- Incremented when a deferred heartbeat for an already rolled-up day is
+-- promoted; cleared to 0 only when unchanged during rollup, so a promotion
+-- arriving concurrently is not lost.
+ALTER TABLE daily_rollups ADD COLUMN IF NOT EXISTS dirty integer NOT NULL DEFAULT 0;
 
 -- Error counts of schema 2 heartbeats (sent only with the instance's
 -- separate error-count consent). One row per instance, day the errors

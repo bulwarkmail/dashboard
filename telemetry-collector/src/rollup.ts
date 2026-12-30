@@ -4,9 +4,11 @@ import { log } from './log.js';
 
 // Daily job:
 // 1. Compute aggregate counts for each finished UTC day in the heartbeats
-//    table: the days without a row in daily_rollups, and the last two
-//    finished days again, since heartbeats for yesterday still arrive
-//    today. The day still going on gets no row; older rows stay as they are.
+//    table: the days without a row in daily_rollups, the days marked dirty
+//    by a promoted deferred heartbeat, and the last two finished days again,
+//    since heartbeats for yesterday still arrive today. The day still going
+//    on gets no row; older rows stay as they are unless promoted rows land
+//    under them.
 // 2. Update instance_meta first/last/days_seen.
 // 3. Delete heartbeats older than retentionDays, and instance_meta rows of
 //    instances last seen before then. Past the window only daily_rollups
@@ -34,7 +36,7 @@ export async function runRollup(now = Date.now()): Promise<void> {
     const days = await pool.query<{ day: string }>(
       `SELECT DISTINCT to_char(day, 'YYYY-MM-DD') AS day FROM heartbeats
        WHERE day < $1
-         AND (day >= $2 OR day NOT IN (SELECT day FROM daily_rollups))
+         AND (day >= $2 OR day NOT IN (SELECT day FROM daily_rollups WHERE dirty = 0))
        ORDER BY day`,
       [today, recomputeFrom],
     );
@@ -71,7 +73,8 @@ export async function runRollup(now = Date.now()): Promise<void> {
     await pool.query(`DELETE FROM error_instant_forwards WHERE day < $1`, [cutoff]);
     log.info('rollup.deleted_error_counts', { cutoff, rows: delErrors.rowCount });
     await pool.query(`DELETE FROM new_instance_counts WHERE day < $1`, [cutoff]);
-    const pendingCutoff = new Date(now - PENDING_RETENTION_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const pendingDays = Math.min(PENDING_RETENTION_DAYS, env.retentionDays);
+    const pendingCutoff = new Date(now - pendingDays * 86_400_000).toISOString().slice(0, 10);
     await pool.query(`DELETE FROM pending_heartbeats WHERE day < $1`, [pendingCutoff]);
     await pool.query(`DELETE FROM error_forward_senders WHERE day < $1`, [cutoff]);
     // Instances not seen within the retention window lose their row too, so
@@ -116,6 +119,8 @@ async function rollupDay(day: string): Promise<void> {
     by_os_family: Record<string, number>;
     feature_adoption: Record<string, number>;
     account_buckets: Record<string, number>;
+    dirty: number | null;
+    raw_rows: number;
   }>(
     `WITH src AS (
        SELECT payload FROM heartbeats WHERE day = $1
@@ -144,7 +149,9 @@ async function rollupDay(day: string): Promise<void> {
             FROM server_base, jsonb_object_keys(features) k
             GROUP BY k
           ) x)                                                                                                            AS feature_adoption,
-       (SELECT jsonb_object_agg(accounts_bucket, c) FROM (SELECT accounts_bucket, count(*) AS c FROM server_base GROUP BY accounts_bucket) x) AS account_buckets`,
+       (SELECT jsonb_object_agg(accounts_bucket, c) FROM (SELECT accounts_bucket, count(*) AS c FROM server_base GROUP BY accounts_bucket) x) AS account_buckets,
+       (SELECT dirty FROM daily_rollups WHERE day = $1) AS dirty,
+       (SELECT count(*) FROM src)::int AS raw_rows`,
     [day],
   );
   const row = r.rows[0];
@@ -158,6 +165,7 @@ async function rollupDay(day: string): Promise<void> {
        by_os_family     = EXCLUDED.by_os_family,
        feature_adoption = EXCLUDED.feature_adoption,
        account_buckets  = EXCLUDED.account_buckets,
+       dirty            = CASE WHEN daily_rollups.dirty = $8 THEN 0 ELSE daily_rollups.dirty END,
        computed_at      = now()`,
     [
       day,
@@ -167,6 +175,15 @@ async function rollupDay(day: string): Promise<void> {
       row.by_os_family ?? {},
       row.feature_adoption ?? {},
       row.account_buckets ?? {},
+      row.dirty ?? 0,
     ],
+  );
+  // If a deferred heartbeat was promoted between our SELECT and INSERT before
+  // a daily_rollups row existed for this day, its UPDATE touched 0 rows.
+  await pool.query(
+    `UPDATE daily_rollups SET dirty = dirty + 1
+      WHERE day = $1 AND dirty = 0
+        AND (SELECT count(*) FROM heartbeats WHERE day = $1) > $2`,
+    [day, row.raw_rows ?? 0],
   );
 }

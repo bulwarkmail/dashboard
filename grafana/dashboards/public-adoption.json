@@ -60,7 +60,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "SELECT count(DISTINCT instance_id) AS value FROM heartbeats WHERE day >= ((now() - interval '1 hour')::date - interval '30 days') AND day <= (now() - interval '1 hour')::date AND COALESCE(payload->>'build', '') NOT LIKE 'desktop.%'"
+          "rawSql": "SELECT count(DISTINCT instance_id) AS value FROM heartbeats WHERE day >= ((now() - interval '1 hour')::date - 29) AND day <= (now() - interval '1 hour')::date AND COALESCE(payload->>'build', '') NOT LIKE 'desktop.%'"
         }
       ]
     },
@@ -144,7 +144,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "WITH win AS (SELECT (now() - interval '1 hour')::date AS to_d, ((now() - interval '1 hour')::date - interval '7 days')::date AS from_d), latest AS (SELECT DISTINCT ON (instance_id) instance_id, payload FROM heartbeats, win WHERE day BETWEEN win.from_d AND win.to_d ORDER BY instance_id, day DESC) SELECT count(*) FILTER (WHERE (payload->>'platform') = 'docker')  AS docker, count(*) FILTER (WHERE (payload->>'platform') = 'bare')    AS bare, count(*) FILTER (WHERE (payload->>'platform') = 'k8s')     AS k8s, count(*) FILTER (WHERE (payload->>'platform') = 'desktop') AS desktop, count(*) FILTER (WHERE (payload->>'platform') = 'unknown') AS unknown FROM latest"
+          "rawSql": "WITH win AS (SELECT (now() - interval '1 hour')::date AS to_d, ((now() - interval '1 hour')::date - 6) AS from_d), latest AS (SELECT DISTINCT ON (instance_id) instance_id, payload FROM heartbeats, win WHERE day BETWEEN win.from_d AND win.to_d ORDER BY instance_id, day DESC) SELECT count(*) FILTER (WHERE (payload->>'platform') = 'docker')  AS docker, count(*) FILTER (WHERE (payload->>'platform') = 'bare')    AS bare, count(*) FILTER (WHERE (payload->>'platform') = 'k8s')     AS k8s, count(*) FILTER (WHERE (payload->>'platform') = 'desktop') AS desktop, count(*) FILTER (WHERE (payload->>'platform') = 'unknown') AS unknown FROM latest"
         }
       ]
     },
@@ -175,7 +175,7 @@
         {
           "refId": "A",
           "format": "table",
-          "rawSql": "WITH win AS (SELECT (now() - interval '1 hour')::date AS to_d, ((now() - interval '1 hour')::date - interval '7 days')::date AS from_d), latest AS (SELECT DISTINCT ON (instance_id) instance_id, payload FROM heartbeats, win WHERE day BETWEEN win.from_d AND win.to_d AND COALESCE(payload->>'build', '') NOT LIKE 'desktop.%' ORDER BY instance_id, day DESC), counted AS (SELECT (l.payload->>'version') AS version, count(*) AS instances, count(*) FILTER (WHERE ia.first_day < (SELECT to_d FROM win) - 1) AS known FROM latest l LEFT JOIN instance_arrivals ia ON ia.instance_id = l.instance_id GROUP BY 1) SELECT version, instances FROM counted WHERE known > 0 OR instances >= 2 ORDER BY known DESC, instances DESC, string_to_array(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}'), '.')::int[] DESC NULLS LAST, version DESC LIMIT 25"
+          "rawSql": "WITH win AS (SELECT (now() - interval '1 hour')::date AS to_d, ((now() - interval '1 hour')::date - 6) AS from_d), latest AS (SELECT DISTINCT ON (instance_id) instance_id, payload FROM heartbeats, win WHERE day BETWEEN win.from_d AND win.to_d AND COALESCE(payload->>'build', '') NOT LIKE 'desktop.%' ORDER BY instance_id, day DESC), counted AS (SELECT (l.payload->>'version') AS version, count(*) AS instances, count(*) FILTER (WHERE ia.first_day < (SELECT to_d FROM win) - 1) AS known FROM latest l LEFT JOIN instance_arrivals ia ON ia.instance_id = l.instance_id GROUP BY 1) SELECT version, instances FROM counted WHERE known > 0 OR instances >= 2 ORDER BY known DESC, instances DESC, string_to_array(substring(version FROM '^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}'), '.')::int[] DESC NULLS LAST, version DESC LIMIT 25"
         }
       ]
     },

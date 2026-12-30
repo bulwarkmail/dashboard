@@ -92,9 +92,9 @@ test('the rollup picks finished days only, none in the future, and the last two 
   await runRollup(Date.parse('2026-11-10T08:00:00Z'));
   const select = calls.find((c) => c.sql.startsWith('SELECT DISTINCT'));
   assert.ok(select, 'no day selection');
-  // Before today (so never today or a day after it), and either without a row yet or one of
+  // Before today (so never today or a day after it), and either without a clean row yet or one of
   // the two days before today. rollup-late-heartbeats.test.ts runs this against Postgres.
-  assert.match(select.sql, /WHERE day < \$1 AND \(day >= \$2 OR day NOT IN \(SELECT day FROM daily_rollups\)\)/);
+  assert.match(select.sql, /WHERE day < \$1 AND \(day >= \$2 OR day NOT IN \(SELECT day FROM daily_rollups WHERE dirty = 0\)\)/);
   assert.deepEqual(select.params, ['2026-11-10', '2026-11-08']);
 });
 
